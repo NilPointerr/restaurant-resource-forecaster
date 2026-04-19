@@ -52,13 +52,34 @@ class ForecastService:
         )
         hourly_breakdown = self._predict_hourly_breakdown(target_date=target_date, total_covers=total_covers)
 
-        snapshot = ForecastSnapshot(
-            forecast_date=target_date,
-            predicted_total_covers=total_covers,
-            created_by_user_id=actor_id,
+        # Check for an existing snapshot for this date + user (upsert pattern)
+        snapshot = (
+            self.db.query(ForecastSnapshot)
+            .filter(
+                ForecastSnapshot.forecast_date == target_date,
+                ForecastSnapshot.created_by_user_id == actor_id,
+            )
+            .first()
         )
-        self.db.add(snapshot)
-        self.db.flush()
+
+        if snapshot is not None:
+            # Update the existing snapshot and remove stale child rows
+            snapshot.predicted_total_covers = total_covers
+            from datetime import datetime, timezone
+
+            snapshot.generated_at = datetime.now(timezone.utc)
+            self.db.query(ForecastHour).filter(ForecastHour.snapshot_id == snapshot.id).delete()
+            self.db.query(StaffingRecommendation).filter(StaffingRecommendation.snapshot_id == snapshot.id).delete()
+            self.db.query(InventoryRecommendation).filter(InventoryRecommendation.snapshot_id == snapshot.id).delete()
+            self.db.flush()
+        else:
+            snapshot = ForecastSnapshot(
+                forecast_date=target_date,
+                predicted_total_covers=total_covers,
+                created_by_user_id=actor_id,
+            )
+            self.db.add(snapshot)
+            self.db.flush()
 
         forecast_hours = [
             ForecastHour(snapshot_id=snapshot.id, hour_of_day=entry.hour_of_day, predicted_covers=entry.predicted_covers)
